@@ -140,3 +140,35 @@ export interface CleanupRemovalResult {
   deletedDownloadFiles?: number;
   deletedHardlinkFiles?: number;
 }
+
+export interface CleanupSettings {
+  rutorrentUrl: string;
+  rutorrentUser: string;
+  hasPassword: boolean;
+  downloadsDir: string;
+  tvDir: string;
+  moviesDir: string;
+  source: 'runtime' | 'env';
+}
+
+export interface DirectoryTestResult {
+  path: string;
+  resolvedPath: string;
+  exists: boolean;
+  readable: boolean;
+  writable: boolean;
+  error?: string;
+}
+
+export interface CleanupTestResponse {
+  rutorrent: {
+    ok: boolean;
+    torrentCount?: number;
+    error?: string;
+  };
+  directories: {
+    downloads: DirectoryTestResult;
+    tv: DirectoryTestResult;
+    movies: DirectoryTestResult;
+  };
+}

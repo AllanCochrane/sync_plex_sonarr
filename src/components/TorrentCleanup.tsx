@@ -18,6 +18,7 @@ import {
   formatBytes,
   TorrentMatchEvaluation,
 } from '../lib/cleanupMatcher';
+import { CleanupSetupForm } from './CleanupSetupForm';
 import {
   AlertCircle,
   AlertTriangle,
@@ -32,6 +33,7 @@ import {
   Lock,
   LogOut,
   RefreshCw,
+  Settings,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -67,6 +69,7 @@ export function TorrentCleanup({ config }: Props) {
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removalResults, setRemovalResults] = useState<CleanupRemovalResult[]>([]);
+  const [showSetup, setShowSetup] = useState(false);
 
   const loadConfigStatus = useCallback(async () => {
     try {
@@ -110,6 +113,12 @@ export function TorrentCleanup({ config }: Props) {
       setAuthSubmitting(false);
     }
   };
+
+  const handleUnauthorized = useCallback((msg: string) => {
+    setAuthToken(null);
+    setShowSetup(false);
+    setError(msg);
+  }, []);
 
   const handleLogout = async () => {
     if (authToken) {
@@ -310,9 +319,23 @@ export function TorrentCleanup({ config }: Props) {
             </p>
           </div>
           {authToken && (
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <button
-                onClick={runScan}
+                onClick={() => setShowSetup(prev => !prev)}
+                className={`flex items-center gap-2 font-medium py-2 px-4 rounded-xl transition-colors cursor-pointer text-sm ${
+                  showSetup
+                    ? 'bg-white/20 text-white'
+                    : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                Setup &amp; Test
+              </button>
+              <button
+                onClick={() => {
+                  setShowSetup(false);
+                  runScan();
+                }}
                 disabled={scanning || removing}
                 className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/50 text-white font-medium py-2 px-5 rounded-xl transition-colors cursor-pointer text-sm"
               >
@@ -344,25 +367,42 @@ export function TorrentCleanup({ config }: Props) {
         )}
 
         {configStatus &&
+          !showSetup &&
           (!configStatus.rutorrentConfigured || !configStatus.directories.downloads.exists) && (
-            <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex items-start gap-3 text-amber-200 text-sm">
-              <FolderOpen className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
-              <div className="space-y-1">
-                <p className="font-medium text-amber-300">Server setup required</p>
-                <p className="text-amber-200/80 text-xs leading-relaxed">
-                  To inspect ruTorrent and delete files on disk, run SyncArr on your torrent server (or mount those directories) and configure{' '}
-                  <code className="text-amber-100">RUTORRENT_URL</code>,{' '}
-                  <code className="text-amber-100">RUTORRENT_USER</code>,{' '}
-                  <code className="text-amber-100">RUTORRENT_PASS</code>,{' '}
-                  <code className="text-amber-100">TORRENT_DOWNLOADS_DIR</code>,{' '}
-                  <code className="text-amber-100">TORRENT_TV_DIR</code>,{' '}
-                  <code className="text-amber-100">TORRENT_MOVIES_DIR</code>, and{' '}
-                  <code className="text-amber-100">SYNCARR_ADMIN_PASSCODE</code> in your server environment.
-                </p>
+            <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-200 text-sm">
+              <div className="flex items-start gap-3">
+                <FolderOpen className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
+                <div className="space-y-1">
+                  <p className="font-medium text-amber-300">Server setup required</p>
+                  <p className="text-amber-200/80 text-xs leading-relaxed">
+                    {authToken
+                      ? 'Open Setup & Test to enter and verify your ruTorrent RPC URL and disk directories.'
+                      : 'Unlock below to enter and test your ruTorrent RPC URL and disk directories.'}
+                  </p>
+                </div>
               </div>
+              {authToken && (
+                <button
+                  onClick={() => setShowSetup(true)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-amber-100 text-xs font-medium cursor-pointer shrink-0"
+                >
+                  Open Setup
+                </button>
+              )}
             </div>
           )}
       </div>
+
+      {authToken && showSetup && (
+        <CleanupSetupForm
+          authToken={authToken}
+          onSaved={() => {
+            loadConfigStatus();
+          }}
+          onCancel={() => setShowSetup(false)}
+          onUnauthorized={handleUnauthorized}
+        />
+      )}
 
       {/* Passcode Gate */}
       {!authToken && configStatus && (

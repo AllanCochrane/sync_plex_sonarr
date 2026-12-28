@@ -13,6 +13,23 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 // Configuration (server-side env vars only)
 // ---------------------------------------------------------------------------
 
+interface RutorrentRuntimeConfig {
+  url: string;
+  user: string;
+  pass: string;
+}
+
+interface PathsRuntimeConfig {
+  downloadsDir: string;
+  tvDir: string;
+  moviesDir: string;
+}
+
+// Runtime overrides set via the authenticated Setup screen (held in memory only,
+// never written to disk; environment variables act as defaults on server boot).
+let runtimeRutorrentOverride: RutorrentRuntimeConfig | null = null;
+let runtimePathsOverride: Partial<PathsRuntimeConfig> | null = null;
+
 function expandHome(inputPath: string): string {
   if (!inputPath) return '';
   if (inputPath === '~') return os.homedir();
@@ -20,26 +37,76 @@ function expandHome(inputPath: string): string {
   return inputPath;
 }
 
-function getPathsConfig() {
-  return {
-    downloadsDir: path.resolve(
-      expandHome(process.env.TORRENT_DOWNLOADS_DIR?.trim() || '~/downloads')
-    ),
-    tvDir: path.resolve(expandHome(process.env.TORRENT_TV_DIR?.trim() || '~/TV')),
-    moviesDir: path.resolve(expandHome(process.env.TORRENT_MOVIES_DIR?.trim() || '~/Movies')),
-  };
+function validateSafePathInput(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.includes('\0')) {
+    throw new Error('Directory path contains invalid characters.');
+  }
+  return trimmed;
 }
 
-function getRutorrentConfig(): { url: string; user: string; pass: string } | null {
-  const rawUrl = process.env.RUTORRENT_URL?.trim();
-  if (!rawUrl) return null;
+function validateRutorrentUrl(rawUrl: string): URL | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+  // Block cloud instance metadata endpoints
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === '169.254.169.254' ||
+    host.startsWith('169.254.') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host === '[fd00:ec2::254]' ||
+    host.startsWith('[fe80:')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function getPathsConfig(): PathsRuntimeConfig {
+  const dlRaw = runtimePathsOverride?.downloadsDir ?? process.env.TORRENT_DOWNLOADS_DIR?.trim() ?? '~/downloads';
+  const tvRaw = runtimePathsOverride?.tvDir ?? process.env.TORRENT_TV_DIR?.trim() ?? '~/TV';
+  const mvRaw = runtimePathsOverride?.moviesDir ?? process.env.TORRENT_MOVIES_DIR?.trim() ?? '~/Movies';
+
+  return {
+    downloadsDir: path.resolve(expandHome(dlRaw || '~/downloads')),
+    tvDir: path.resolve(expandHome(tvRaw || '~/TV')),
+    moviesDir: path.resolve(expandHome(mvRaw || '~/Movies')),
+  };
+}
+
+function getRawPathStrings(): PathsRuntimeConfig {
+  return {
+    downloadsDir: runtimePathsOverride?.downloadsDir ?? (process.env.TORRENT_DOWNLOADS_DIR?.trim() || '~/downloads'),
+    tvDir: runtimePathsOverride?.tvDir ?? (process.env.TORRENT_TV_DIR?.trim() || '~/TV'),
+    moviesDir: runtimePathsOverride?.moviesDir ?? (process.env.TORRENT_MOVIES_DIR?.trim() || '~/Movies'),
+  };
+}
+
+function getRutorrentConfig(): RutorrentRuntimeConfig | null {
+  if (runtimeRutorrentOverride) {
+    const parsed = validateRutorrentUrl(runtimeRutorrentOverride.url);
+    if (!parsed) return null;
+    return {
+      url: parsed.toString(),
+      user: runtimeRutorrentOverride.user,
+      pass: runtimeRutorrentOverride.pass,
+    };
+  }
+  const rawUrl = process.env.RUTORRENT_URL?.trim();
+  if (!rawUrl) return null;
+  const parsed = validateRutorrentUrl(rawUrl);
+  if (!parsed) return null;
   return {
     url: parsed.toString(),
     user: process.env.RUTORRENT_USER?.trim() || '',
@@ -251,8 +318,12 @@ function parseXmlRpcResponse(xml: string): XmlRpcValue {
   return parseXmlRpcValue(paramsMatch[1]);
 }
 
-async function callRutorrent(methodName: string, params: string[]): Promise<XmlRpcValue> {
-  const cfg = getRutorrentConfig();
+async function callRutorrent(
+  methodName: string,
+  params: string[],
+  overrideCfg?: RutorrentRuntimeConfig | null
+): Promise<XmlRpcValue> {
+  const cfg = overrideCfg ?? getRutorrentConfig();
   if (!cfg) {
     throw new Error('RUTORRENT_URL is not configured on the server.');
   }
@@ -292,7 +363,9 @@ interface RawTorrent {
   label: string;
 }
 
-async function fetchRutorrentTorrents(): Promise<RawTorrent[]> {
+async function fetchRutorrentTorrents(
+  overrideCfg?: RutorrentRuntimeConfig | null
+): Promise<RawTorrent[]> {
   const fields = [
     '',
     'main',
@@ -309,10 +382,10 @@ async function fetchRutorrentTorrents(): Promise<RawTorrent[]> {
 
   let result: XmlRpcValue;
   try {
-    result = await callRutorrent('d.multicall2', fields);
+    result = await callRutorrent('d.multicall2', fields, overrideCfg);
   } catch {
     // Fallback for older rTorrent versions without d.multicall2
-    result = await callRutorrent('d.multicall', fields.slice(1));
+    result = await callRutorrent('d.multicall', fields.slice(1), overrideCfg);
   }
 
   if (!Array.isArray(result)) return [];
@@ -608,6 +681,172 @@ async function startServer() {
     const token = extractBearerToken(req);
     if (token) activeSessions.delete(token);
     res.json({ ok: true });
+  });
+
+  async function inspectDirectory(rawPath: string) {
+    const resolvedPath = path.resolve(expandHome(rawPath));
+    try {
+      const stat = await fs.stat(resolvedPath);
+      if (!stat.isDirectory()) {
+        return {
+          path: rawPath,
+          resolvedPath,
+          exists: false,
+          readable: false,
+          writable: false,
+          error: 'Path exists but is not a directory.',
+        };
+      }
+      let readable = false;
+      let writable = false;
+      try {
+        await fs.access(resolvedPath, fs.constants.R_OK);
+        readable = true;
+      } catch {
+        // not readable
+      }
+      try {
+        await fs.access(resolvedPath, fs.constants.W_OK);
+        writable = true;
+      } catch {
+        // not writable
+      }
+      return {
+        path: rawPath,
+        resolvedPath,
+        exists: true,
+        readable,
+        writable,
+        ...(!readable || !writable
+          ? { error: !readable ? 'Directory is not readable.' : 'Directory is read-only (cannot delete files).' }
+          : {}),
+      };
+    } catch {
+      return {
+        path: rawPath,
+        resolvedPath,
+        exists: false,
+        readable: false,
+        writable: false,
+        error: 'Directory not found on this server.',
+      };
+    }
+  }
+
+  app.get('/api/cleanup/settings', requireAuth, (_req: Request, res: Response) => {
+    const rtCfg = getRutorrentConfig();
+    const rawPaths = getRawPathStrings();
+    const isRuntime = Boolean(runtimeRutorrentOverride || runtimePathsOverride);
+    res.json({
+      rutorrentUrl: runtimeRutorrentOverride?.url ?? (process.env.RUTORRENT_URL?.trim() || ''),
+      rutorrentUser: runtimeRutorrentOverride?.user ?? (process.env.RUTORRENT_USER?.trim() || ''),
+      hasPassword: Boolean(rtCfg?.pass),
+      downloadsDir: rawPaths.downloadsDir,
+      tvDir: rawPaths.tvDir,
+      moviesDir: rawPaths.moviesDir,
+      source: isRuntime ? 'runtime' : 'env',
+    });
+  });
+
+  app.post('/api/cleanup/settings', requireAuth, (req: Request, res: Response) => {
+    try {
+      const urlInput = typeof req.body?.rutorrentUrl === 'string' ? req.body.rutorrentUrl.trim() : '';
+      const userInput = typeof req.body?.rutorrentUser === 'string' ? req.body.rutorrentUser.trim() : '';
+      const passInput = typeof req.body?.rutorrentPass === 'string' ? req.body.rutorrentPass : '';
+      const keepExistingPassword = req.body?.keepExistingPassword === true;
+
+      if (urlInput) {
+        const parsed = validateRutorrentUrl(urlInput);
+        if (!parsed) {
+          res.status(400).json({
+            error: 'Enter a valid http:// or https:// ruTorrent RPC URL (cloud metadata hosts are blocked).',
+          });
+          return;
+        }
+      }
+
+      const existingRt = getRutorrentConfig();
+      const nextPass = passInput || (keepExistingPassword ? existingRt?.pass || '' : '');
+
+      runtimeRutorrentOverride = urlInput
+        ? { url: urlInput, user: userInput, pass: nextPass }
+        : null;
+
+      const downloadsDir = validateSafePathInput(req.body?.downloadsDir, '~/downloads');
+      const tvDir = validateSafePathInput(req.body?.tvDir, '~/TV');
+      const moviesDir = validateSafePathInput(req.body?.moviesDir, '~/Movies');
+      runtimePathsOverride = { downloadsDir, tvDir, moviesDir };
+
+      res.json({
+        ok: true,
+        rutorrentUrl: runtimeRutorrentOverride?.url ?? '',
+        rutorrentUser: runtimeRutorrentOverride?.user ?? '',
+        hasPassword: Boolean(runtimeRutorrentOverride?.pass),
+        downloadsDir,
+        tvDir,
+        moviesDir,
+        source: 'runtime',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save settings.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post('/api/cleanup/test', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const urlInput = typeof req.body?.rutorrentUrl === 'string' ? req.body.rutorrentUrl.trim() : '';
+      const userInput = typeof req.body?.rutorrentUser === 'string' ? req.body.rutorrentUser.trim() : '';
+      const passInput = typeof req.body?.rutorrentPass === 'string' ? req.body.rutorrentPass : '';
+      const keepExistingPassword = req.body?.keepExistingPassword === true;
+
+      const downloadsDir = validateSafePathInput(req.body?.downloadsDir, '~/downloads');
+      const tvDir = validateSafePathInput(req.body?.tvDir, '~/TV');
+      const moviesDir = validateSafePathInput(req.body?.moviesDir, '~/Movies');
+
+      const [downloads, tv, movies] = await Promise.all([
+        inspectDirectory(downloadsDir),
+        inspectDirectory(tvDir),
+        inspectDirectory(moviesDir),
+      ]);
+
+      let rutorrentResult: { ok: boolean; torrentCount?: number; error?: string };
+      if (!urlInput) {
+        rutorrentResult = { ok: false, error: 'Enter a ruTorrent XML-RPC URL to test.' };
+      } else {
+        const parsed = validateRutorrentUrl(urlInput);
+        if (!parsed) {
+          rutorrentResult = {
+            ok: false,
+            error: 'Enter a valid http:// or https:// URL (cloud metadata hosts are blocked).',
+          };
+        } else {
+          const existingRt = getRutorrentConfig();
+          const passToUse = passInput || (keepExistingPassword ? existingRt?.pass || '' : '');
+          try {
+            const torrents = await fetchRutorrentTorrents({
+              url: parsed.toString(),
+              user: userInput,
+              pass: passToUse,
+            });
+            rutorrentResult = { ok: true, torrentCount: torrents.length };
+          } catch (err) {
+            rutorrentResult = {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Unable to reach ruTorrent XML-RPC endpoint.',
+            };
+          }
+        }
+      }
+
+      res.json({
+        rutorrent: rutorrentResult,
+        directories: { downloads, tv, movies },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Test failed.';
+      res.status(400).json({ error: message });
+    }
   });
 
   app.get('/api/cleanup/scan', requireAuth, async (_req: Request, res: Response) => {
