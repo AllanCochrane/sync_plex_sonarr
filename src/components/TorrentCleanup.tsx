@@ -360,35 +360,26 @@ export function TorrentCleanup({ config }: Props) {
         </div>
 
         {configStatus && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-white/10 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-white/10 text-xs">
             <StatusTile label="ruTorrent RPC" ok={configStatus.rutorrentConfigured} />
-            {configStatus.fsMode === 'ssh' ? (
-              <>
-                <StatusTile label="Mode" ok={true} okText="Remote SSH" />
-                <StatusTile
-                  label="SSH Auth"
-                  ok={configStatus.sshConfigured}
-                  okText="Configured"
-                  failText="Incomplete"
-                />
-                <StatusTile label="Disk Check" ok={configStatus.sshConfigured} okText="Via SSH" failText="Pending" />
-              </>
-            ) : (
-              <>
-                <StatusTile label="~/downloads" ok={configStatus.directories.downloads.exists} />
-                <StatusTile label="~/TV" ok={configStatus.directories.tv.exists} />
-                <StatusTile label="~/Movies" ok={configStatus.directories.movies.exists} />
-              </>
-            )}
+            <StatusTile
+              label="SSH Connection"
+              ok={configStatus.sshConfigured}
+              okText="Configured"
+              failText="Not Set"
+            />
+            <StatusTile
+              label="Remote Verification"
+              ok={configStatus.sshConfigured}
+              okText="Via SSH"
+              failText="Pending SSH"
+            />
           </div>
         )}
 
         {configStatus &&
           !showSetup &&
-          (!configStatus.rutorrentConfigured ||
-            (configStatus.fsMode === 'ssh'
-              ? !configStatus.sshConfigured
-              : !configStatus.directories.downloads.exists)) && (
+          (!configStatus.rutorrentConfigured || !configStatus.sshConfigured) && (
             <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-200 text-sm">
               <div className="flex items-start gap-3">
                 <FolderOpen className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
@@ -396,8 +387,8 @@ export function TorrentCleanup({ config }: Props) {
                   <p className="font-medium text-amber-300">Server setup required</p>
                   <p className="text-amber-200/80 text-xs leading-relaxed">
                     {authToken
-                      ? 'Open Setup & Test to configure ruTorrent and either local folders or Remote Host (SSH).'
-                      : 'Unlock below to configure ruTorrent and either local folders or Remote Host (SSH).'}
+                      ? 'Open Setup & Test to enter your ruTorrent XML-RPC URL and torrent server SSH credentials.'
+                      : 'Unlock below to enter your ruTorrent XML-RPC URL and torrent server SSH credentials.'}
                   </p>
                 </div>
               </div>

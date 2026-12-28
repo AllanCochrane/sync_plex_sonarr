@@ -45,8 +45,8 @@ let runtimeSshOverride: SshConnectionConfig | null = null;
 function getFsMode(): FsMode {
   if (runtimeFsModeOverride) return runtimeFsModeOverride;
   const envMode = process.env.TORRENT_FS_MODE?.trim().toLowerCase();
-  if (envMode === 'ssh') return 'ssh';
-  return 'local';
+  if (envMode === 'local') return 'local';
+  return 'ssh';
 }
 
 function getSshConfig(): SshConnectionConfig | null {

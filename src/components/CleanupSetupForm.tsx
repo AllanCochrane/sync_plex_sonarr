@@ -5,10 +5,8 @@ import {
   CheckCircle2,
   FlaskConical,
   FolderOpen,
-  HardDrive,
   Loader2,
   Save,
-  Server,
   ShieldCheck,
   X,
   XCircle,
@@ -28,7 +26,6 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
   const [error, setError] = useState('');
   const [savedMessage, setSavedMessage] = useState('');
 
-  const [fsMode, setFsMode] = useState<'local' | 'ssh'>('local');
   const [rutorrentUrl, setRutorrentUrl] = useState('');
   const [rutorrentUser, setRutorrentUser] = useState('');
   const [rutorrentPass, setRutorrentPass] = useState('');
@@ -70,7 +67,6 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
         if (!active) return;
 
         const s = data as CleanupSettings;
-        setFsMode(s.fsMode || 'local');
         setRutorrentUrl(s.rutorrentUrl || '');
         setRutorrentUser(s.rutorrentUser || '');
         setHasExistingPassword(s.hasPassword);
@@ -98,7 +94,7 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
   }, [authToken, onUnauthorized]);
 
   const buildPayload = () => ({
-    fsMode,
+    fsMode: 'ssh' as const,
     rutorrentUrl: rutorrentUrl.trim(),
     rutorrentUser: rutorrentUser.trim(),
     rutorrentPass,
@@ -280,56 +276,11 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
           </div>
         </div>
 
-        {/* Filesystem Mode */}
+        {/* SSH Configuration */}
         <div className="space-y-4 pt-4 border-t border-white/10">
           <h3 className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
-            Disk Access Mode
+            Torrent Server SSH Connection
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setFsMode('local')}
-              className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer flex items-start gap-3 ${
-                fsMode === 'local'
-                  ? 'bg-indigo-500/15 border-indigo-400/50 text-white'
-                  : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              <HardDrive className="w-4 h-4 mt-0.5 text-indigo-400 shrink-0" />
-              <div>
-                <div className="text-sm font-medium">Local Disk</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  SyncArr runs on the torrent server or uses mounted folders.
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFsMode('ssh')}
-              className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer flex items-start gap-3 ${
-                fsMode === 'ssh'
-                  ? 'bg-indigo-500/15 border-indigo-400/50 text-white'
-                  : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              <Server className="w-4 h-4 mt-0.5 text-indigo-400 shrink-0" />
-              <div>
-                <div className="text-sm font-medium">Remote Host (SSH)</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Inspect hardlinks and delete files over SSH (requires python3).
-                </div>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        {/* SSH Configuration */}
-        {fsMode === 'ssh' && (
-          <div className="space-y-4 pt-4 border-t border-white/10">
-            <h3 className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
-              SSH Connection
-            </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
               <div className="sm:col-span-3">
@@ -446,15 +397,12 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
               </div>
             </div>
           </div>
-        )}
 
         {/* Disk Paths */}
         <div className="space-y-4 pt-4 border-t border-white/10">
           <div>
             <h3 className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
-              {fsMode === 'ssh'
-                ? 'Torrent Server Paths (not Plex server)'
-                : 'Torrent Server Paths'}
+              Remote Folders on Torrent Server (via SSH)
             </h3>
             <p className="text-xs text-slate-400 mt-1">
               All three folders live on your torrent server. TV and Movies are hardlinked from
@@ -531,7 +479,7 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
         {testResult && (
           <div className="bg-black/25 border border-white/10 rounded-2xl p-4 space-y-3 text-xs">
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              Connection &amp; Directory Test Results ({testResult.fsMode === 'ssh' ? 'Remote SSH' : 'Local Disk'})
+              Connection &amp; Remote Directory Test Results
             </div>
 
             <div className="flex items-start justify-between gap-3 p-3 rounded-xl bg-white/5 border border-white/5">
