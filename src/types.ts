@@ -18,11 +18,44 @@ export interface PlexEpisode {
   index: number; // Episode
 }
 
+export interface PlexShow {
+  title: string;
+  normalizedTitle: string;
+  episodeCount: number;
+}
+
 export interface SonarrSeries {
   id: number;
   title: string;
   cleanTitle: string;
   year: number;
+  tvdbId?: number;
+  monitored?: boolean;
+  missingEpisodeCount?: number;
+}
+
+export interface SonarrRootFolder {
+  id: number;
+  path: string;
+  freeSpace?: number;
+}
+
+export interface SonarrQualityProfile {
+  id: number;
+  name: string;
+}
+
+export interface SonarrLookupSeries {
+  title: string;
+  sortTitle?: string;
+  year: number;
+  tvdbId: number;
+  titleSlug: string;
+  overview?: string;
+  images?: { coverType: string; remoteUrl?: string; url?: string }[];
+  seasons?: { seasonNumber: number; monitored: boolean }[];
+  seriesType?: string;
+  runtime?: number;
 }
 
 export interface SonarrEpisode {
@@ -34,7 +67,76 @@ export interface SonarrEpisode {
   hasFile: boolean;
 }
 
+export interface EpisodeMatch {
+  sonarr: SonarrEpisode;
+  plex: PlexEpisode;
+}
+
 export interface SyncMatch {
   series: SonarrSeries;
-  episodes: SonarrEpisode[]; // Episodes that are in Plex, but Monitored and missing in Sonarr
+  episodes: EpisodeMatch[]; // Pairs of Sonarr and Plex episodes that matched
+  plexShowTitle: string; // The matched series title from Plex
+  remainingMissingCount: number; // Monitored episodes missing in Sonarr that were NOT matched in Plex
+}
+
+export interface PlexMovie {
+  ratingKey: string;
+  title: string;
+  year?: number;
+}
+
+export interface CleanupConfigStatus {
+  authMode: 'env' | 'claimed' | 'unconfigured';
+  rutorrentConfigured: boolean;
+  directories: {
+    downloads: { exists: boolean };
+    tv: { exists: boolean };
+    movies: { exists: boolean };
+  };
+}
+
+export interface HardlinkTarget {
+  kind: 'tv' | 'movies';
+  path: string;
+  relativePath: string;
+}
+
+export interface ScannedTorrentFile {
+  relativePath: string;
+  sizeBytes: number;
+  existsOnDisk: boolean;
+  downloadPath: string | null;
+  inodeKey: string | null;
+  nlink: number;
+  hardlinks: HardlinkTarget[];
+}
+
+export interface ScannedTorrent {
+  hash: string;
+  name: string;
+  label: string;
+  complete: boolean;
+  isMultiFile: boolean;
+  sizeBytes: number;
+  ratio: number;
+  files: ScannedTorrentFile[];
+  totalHardlinksFound: number;
+  hasExternalHardlinks: boolean;
+  missingOnDiskCount: number;
+}
+
+export interface CleanupScanResponse {
+  scannedAt: string;
+  diskAvailable: boolean;
+  torrents: ScannedTorrent[];
+}
+
+export interface CleanupRemovalResult {
+  hash: string;
+  name?: string;
+  ok: boolean;
+  error?: string;
+  torrentRemoved?: boolean;
+  deletedDownloadFiles?: number;
+  deletedHardlinkFiles?: number;
 }
