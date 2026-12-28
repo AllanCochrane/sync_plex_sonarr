@@ -2,7 +2,8 @@ import { PlexEpisode, PlexMovie, ScannedTorrent } from '../types';
 import { normalizeTitle } from './api';
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|m4v|ts|mov|wmv|webm)$/i;
-const SAMPLE_RE = /(^|[\\/._ -])sample([\\/._ -]|\.)/i;
+const IGNORE_VIDEO_RE =
+  /(^|[\\/._ -])(sample|rarbg|etrg|trailer|featurette|promo|intro)([\\/._ -]|\.)/i;
 
 export type TorrentPlexStatus = 'ready' | 'partial' | 'waiting' | 'downloading';
 
@@ -19,14 +20,23 @@ function getBaseName(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+function getParentName(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean);
+  return parts.length >= 2 ? parts[parts.length - 2] : '';
+}
+
 function stripVideoExtension(fileName: string): string {
   return fileName.replace(VIDEO_EXT_RE, '');
+}
+
+function stripLeadingTag(text: string): string {
+  return text.replace(/^\s*\[[^\]]+\]\s*/, '').trim();
 }
 
 function parseEpisodeInfo(
   candidate: string
 ): { showTitle: string; season: number; episodes: number[] } | null {
-  const cleaned = stripVideoExtension(candidate).replace(/[._]/g, ' ');
+  const cleaned = stripLeadingTag(stripVideoExtension(candidate)).replace(/[._]/g, ' ');
 
   // Match S01E02 or S01E02E03 or S01E02-E04
   const sxeMatch = cleaned.match(/^(.*?)\s+S(\d{1,2})\s*E(\d{1,3})(?:\s*-?\s*E(\d{1,3}))?/i);
@@ -43,7 +53,7 @@ function parseEpisodeInfo(
   }
 
   // Match 1x02 format
-  const altMatch = cleaned.match(/^(.*?)\s+(\d{1,2})x(\d{1,3})\b/i);
+  const altMatch = cleaned.match(/^(.*?)\s+(\d{1,2})x(\d{1,3})(?=\D|$)/i);
   if (altMatch) {
     const showTitle = altMatch[1].replace(/\(\s*\d{4}\s*\)/g, '').trim();
     if (showTitle) {
@@ -59,11 +69,11 @@ function parseEpisodeInfo(
 }
 
 function parseMovieInfo(candidate: string): { title: string; year?: number } | null {
-  const cleaned = stripVideoExtension(candidate).replace(/[._]/g, ' ').trim();
+  const cleaned = stripLeadingTag(stripVideoExtension(candidate)).replace(/[._]/g, ' ').trim();
   if (!cleaned) return null;
 
-  // Prefer splitting on a release year (19xx or 20xx)
-  const yearMatch = cleaned.match(/^(.*?)\s*[\[(]?(19\d{2}|20\d{2})[\])]?(?:\b|$)/);
+  // Prefer splitting on a release year (19xx or 20xx), even when wrapped in () or []
+  const yearMatch = cleaned.match(/^(.*?)\s*[\[(]?(19\d{2}|20\d{2})[\])]?(?=\D|$)/);
   if (yearMatch && yearMatch[1].trim().length > 0) {
     return {
       title: yearMatch[1].replace(/[-–]+$/, '').trim(),
@@ -109,20 +119,30 @@ export function evaluateTorrentsAgainstPlex(
     bucket.keys.add(`${ep.parentIndex}:${ep.index}`);
   }
 
-  // Index Plex movies: normalizedTitle -> PlexMovie[]
+  // Index Plex movies by both title and originalTitle
   const movieIndex = new Map<string, PlexMovie[]>();
-  for (const movie of plexMovies) {
-    const norm = normalizeTitle(movie.title);
-    if (!norm) continue;
+  const addMovieKey = (rawTitle: string | undefined, movie: PlexMovie) => {
+    if (!rawTitle) return;
+    const norm = normalizeTitle(rawTitle);
+    if (!norm) return;
     const list = movieIndex.get(norm) ?? [];
-    list.push(movie);
+    if (!list.some(m => m.ratingKey === movie.ratingKey)) {
+      list.push(movie);
+    }
     movieIndex.set(norm, list);
+  };
+  for (const movie of plexMovies) {
+    addMovieKey(movie.title, movie);
+    addMovieKey(movie.originalTitle, movie);
   }
 
-  const findTvEpisodeMatch = (rawName: string): string | null => {
+  const findTvEpisodeMatch = (rawName: string, folderHint?: string): string | null => {
+    if (!rawName) return null;
     const parsed = parseEpisodeInfo(rawName);
     if (!parsed) return null;
-    const bucket = tvIndex.get(normalizeTitle(parsed.showTitle));
+    const bucket =
+      tvIndex.get(normalizeTitle(parsed.showTitle)) ||
+      (folderHint ? tvIndex.get(normalizeTitle(folderHint)) : undefined);
     if (!bucket) return null;
     const allPresent = parsed.episodes.every(ep => bucket.keys.has(`${parsed.season}:${ep}`));
     if (!allPresent) return null;
@@ -134,6 +154,7 @@ export function evaluateTorrentsAgainstPlex(
   };
 
   const findMovieMatch = (rawName: string): string | null => {
+    if (!rawName) return null;
     const parsed = parseMovieInfo(rawName);
     if (!parsed) return null;
     const candidates = movieIndex.get(normalizeTitle(parsed.title));
@@ -157,41 +178,87 @@ export function evaluateTorrentsAgainstPlex(
       };
     }
 
-    const videoFiles = torrent.files
-      .map(f => f.relativePath)
-      .filter(rel => VIDEO_EXT_RE.test(rel) && !SAMPLE_RE.test(rel));
+    const videoFiles = torrent.files.filter(
+      f => VIDEO_EXT_RE.test(f.relativePath) && !IGNORE_VIDEO_RE.test(f.relativePath)
+    );
 
-    const candidates = videoFiles.length > 0 ? videoFiles : [torrent.name];
     const matchedLabels = new Set<string>();
     const unmatchedFiles: string[] = [];
     let sawTv = false;
     let sawMovie = false;
 
-    for (const candidate of candidates) {
-      const baseName = getBaseName(candidate);
-      const tvHit = findTvEpisodeMatch(baseName) || findTvEpisodeMatch(torrent.name);
+    if (videoFiles.length === 0) {
+      const tvHit = findTvEpisodeMatch(torrent.name);
       if (tvHit) {
         sawTv = true;
         matchedLabels.add(tvHit);
-        continue;
+      } else {
+        const movieHit = findMovieMatch(torrent.name);
+        if (movieHit) {
+          sawMovie = true;
+          matchedLabels.add(movieHit);
+        } else {
+          unmatchedFiles.push(torrent.name);
+        }
       }
+    } else {
+      for (const file of videoFiles) {
+        const baseName = getBaseName(file.relativePath);
+        const dlParent = getParentName(file.relativePath);
 
-      // Avoid matching a multi-file TV season pack as a movie
-      const parsedAsEp = parseEpisodeInfo(baseName);
-      if (parsedAsEp) {
-        sawTv = true;
-        unmatchedFiles.push(baseName);
-        continue;
+        // Prefer hardlinked paths in ~/TV & ~/Movies first since those carry
+        // the exact organized show/movie names synced to Plex.
+        const nameCandidates: Array<{ name: string; folder?: string; kind?: 'tv' | 'movies' }> = [];
+        for (const hl of file.hardlinks) {
+          nameCandidates.push({
+            name: getBaseName(hl.relativePath),
+            folder: getParentName(hl.relativePath),
+            kind: hl.kind,
+          });
+          const hlFolder = getParentName(hl.relativePath);
+          if (hlFolder) {
+            nameCandidates.push({ name: hlFolder, kind: hl.kind });
+          }
+        }
+        nameCandidates.push({ name: baseName, folder: dlParent });
+        nameCandidates.push({ name: torrent.name });
+
+        let hit: string | null = null;
+        let hitKind: 'tv' | 'movie' | null = null;
+
+        for (const cand of nameCandidates) {
+          if (cand.kind !== 'movies') {
+            const tvHit = findTvEpisodeMatch(cand.name, cand.folder);
+            if (tvHit) {
+              hit = tvHit;
+              hitKind = 'tv';
+              break;
+            }
+          }
+          // Skip movie matching when the filename looks like a TV episode
+          if (cand.kind !== 'tv' && !parseEpisodeInfo(cand.name)) {
+            const movieHit = findMovieMatch(cand.name);
+            if (movieHit) {
+              hit = movieHit;
+              hitKind = 'movie';
+              break;
+            }
+          }
+        }
+
+        if (hit && hitKind) {
+          if (hitKind === 'tv') sawTv = true;
+          else sawMovie = true;
+          matchedLabels.add(hit);
+        } else {
+          if (parseEpisodeInfo(baseName) || file.hardlinks.some(h => h.kind === 'tv')) {
+            sawTv = true;
+          } else if (file.hardlinks.some(h => h.kind === 'movies')) {
+            sawMovie = true;
+          }
+          unmatchedFiles.push(baseName);
+        }
       }
-
-      const movieHit = findMovieMatch(baseName) || findMovieMatch(torrent.name);
-      if (movieHit) {
-        sawMovie = true;
-        matchedLabels.add(movieHit);
-        continue;
-      }
-
-      unmatchedFiles.push(baseName);
     }
 
     const mediaKind = sawTv ? 'tv' : sawMovie ? 'movie' : 'unknown';

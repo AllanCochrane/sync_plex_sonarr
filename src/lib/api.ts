@@ -64,6 +64,7 @@ export async function getPlexMovies(config: Config, libraryKey: string): Promise
   return data.MediaContainer.Metadata.map((d: any) => ({
     ratingKey: d.ratingKey,
     title: d.title,
+    originalTitle: d.originalTitle || undefined,
     year: typeof d.year === 'number' ? d.year : undefined,
   }));
 }

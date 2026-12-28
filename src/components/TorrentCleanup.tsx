@@ -60,6 +60,8 @@ export function TorrentCleanup({ config }: Props) {
   const [evaluations, setEvaluations] = useState<TorrentMatchEvaluation[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
   const [diskAvailable, setDiskAvailable] = useState(false);
+  const [plexCounts, setPlexCounts] = useState<{ episodes: number; movies: number } | null>(null);
+  const [plexWarning, setPlexWarning] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('ready');
   const [selectedHashes, setSelectedHashes] = useState<Set<string>>(new Set());
   const [expandedHashes, setExpandedHashes] = useState<Set<string>>(new Set());
@@ -131,35 +133,54 @@ export function TorrentCleanup({ config }: Props) {
     setEvaluations([]);
     setSelectedHashes(new Set());
     setHasScanned(false);
+    setPlexCounts(null);
+    setPlexWarning('');
   };
 
   const runScan = async () => {
     if (!authToken) return;
     try {
       setScanning(true);
+      setScanStatus('');
       setError('');
       setFeedback('');
+      setPlexWarning('');
       setRemovalResults([]);
       setConfirmingRemove(false);
       setSelectedHashes(new Set());
 
       setScanStatus('Fetching Plex TV and Movie libraries...');
+      const warnings: string[] = [];
       const [tvLibs, movieLibs] = await Promise.all([
         getPlexLibraries(config),
-        getPlexMovieLibraries(config).catch(() => []),
+        getPlexMovieLibraries(config).catch(err => {
+          warnings.push(`Could not load Plex movie libraries: ${err?.message || 'unknown error'}`);
+          return [];
+        }),
       ]);
 
       const allEpisodes: PlexEpisode[] = [];
       for (const lib of tvLibs) {
-        const eps = await getPlexEpisodes(config, lib.key);
-        allEpisodes.push(...eps);
+        try {
+          const eps = await getPlexEpisodes(config, lib.key);
+          allEpisodes.push(...eps);
+        } catch (err: any) {
+          warnings.push(`TV library "${lib.title}" failed: ${err?.message || 'unknown error'}`);
+        }
       }
 
       const allMovies: PlexMovie[] = [];
       for (const lib of movieLibs) {
-        const movies = await getPlexMovies(config, lib.key);
-        allMovies.push(...movies);
+        try {
+          const movies = await getPlexMovies(config, lib.key);
+          allMovies.push(...movies);
+        } catch (err: any) {
+          warnings.push(`Movie library "${lib.title}" failed: ${err?.message || 'unknown error'}`);
+        }
       }
+
+      setPlexCounts({ episodes: allEpisodes.length, movies: allMovies.length });
+      setPlexWarning(warnings.join(' · '));
 
       setScanStatus('Scanning ruTorrent and physical disk hardlinks...');
       const res = await fetch('/api/cleanup/scan', {
@@ -527,10 +548,28 @@ export function TorrentCleanup({ config }: Props) {
             <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex items-start gap-3 text-amber-200 text-xs">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
               <p>
-                ruTorrent was scanned, but the local downloads directory was not found on this server,
+                ruTorrent was scanned, but the remote downloads directory was not found via SSH,
                 so physical disk files and hardlink matches could not be verified.
               </p>
             </div>
+          )}
+
+          {plexWarning && (
+            <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex items-start gap-3 text-amber-200 text-xs">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <p>{plexWarning}</p>
+            </div>
+          )}
+
+          {plexCounts && (
+            <p className="text-xs text-slate-400 px-1">
+              Checked <span className="text-slate-200 font-medium">{evaluations.length}</span>{' '}
+              {evaluations.length === 1 ? 'torrent' : 'torrents'} against{' '}
+              <span className="text-slate-200 font-medium">{plexCounts.episodes}</span> Plex TV{' '}
+              {plexCounts.episodes === 1 ? 'episode' : 'episodes'} and{' '}
+              <span className="text-slate-200 font-medium">{plexCounts.movies}</span> Plex{' '}
+              {plexCounts.movies === 1 ? 'movie' : 'movies'}.
+            </p>
           )}
 
           {/* Summary Filters */}
@@ -736,6 +775,20 @@ export function TorrentCleanup({ config }: Props) {
 
                       {isExpanded && (
                         <div className="mt-3 ml-8 space-y-2 text-xs">
+                          {item.unmatchedFiles.length > 0 && (
+                            <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 space-y-1 text-amber-200">
+                              <p className="font-medium text-amber-300">
+                                Not matched in Plex ({item.unmatchedFiles.length}):
+                              </p>
+                              <ul className="space-y-0.5 list-disc list-inside text-amber-100/90">
+                                {item.unmatchedFiles.map(name => (
+                                  <li key={name} className="truncate">
+                                    {name}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                           {torrent.files.map(file => (
                             <div
                               key={file.relativePath}
@@ -751,7 +804,7 @@ export function TorrentCleanup({ config }: Props) {
                                   {file.existsOnDisk ? ` · nlink=${file.nlink}` : ' · not on disk'}
                                 </span>
                               </div>
-                              {file.hardlinks.length > 0 && (
+                              {file.hardlinks.length > 0 ? (
                                 <div className="pl-5 space-y-0.5 text-indigo-300/90">
                                   {file.hardlinks.map(link => (
                                     <div key={link.path} className="truncate">
@@ -759,6 +812,12 @@ export function TorrentCleanup({ config }: Props) {
                                     </div>
                                   ))}
                                 </div>
+                              ) : (
+                                file.existsOnDisk && (
+                                  <div className="pl-5 text-slate-500">
+                                    No hardlink found in ~/TV or ~/Movies
+                                  </div>
+                                )
                               )}
                             </div>
                           ))}

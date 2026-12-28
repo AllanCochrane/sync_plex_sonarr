@@ -82,6 +82,7 @@ export interface SyncMatch {
 export interface PlexMovie {
   ratingKey: string;
   title: string;
+  originalTitle?: string;
   year?: number;
 }
 
