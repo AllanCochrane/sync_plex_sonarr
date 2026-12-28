@@ -5,6 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
+import {
+  removeTorrentFilesViaSsh,
+  scanTorrentsViaSsh,
+  testSshConnectionAndDirs,
+  validateSshHost,
+  validateSshPort,
+} from './sshFs.ts';
+import type { SshConnectionConfig } from './sshFs.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -25,10 +33,45 @@ interface PathsRuntimeConfig {
   moviesDir: string;
 }
 
+type FsMode = 'local' | 'ssh';
+
 // Runtime overrides set via the authenticated Setup screen (held in memory only,
 // never written to disk; environment variables act as defaults on server boot).
 let runtimeRutorrentOverride: RutorrentRuntimeConfig | null = null;
 let runtimePathsOverride: Partial<PathsRuntimeConfig> | null = null;
+let runtimeFsModeOverride: FsMode | null = null;
+let runtimeSshOverride: SshConnectionConfig | null = null;
+
+function getFsMode(): FsMode {
+  if (runtimeFsModeOverride) return runtimeFsModeOverride;
+  const envMode = process.env.TORRENT_FS_MODE?.trim().toLowerCase();
+  if (envMode === 'ssh') return 'ssh';
+  return 'local';
+}
+
+function getSshConfig(): SshConnectionConfig | null {
+  if (runtimeSshOverride) {
+    const validHost = validateSshHost(runtimeSshOverride.host);
+    if (!validHost) return null;
+    return {
+      ...runtimeSshOverride,
+      host: validHost,
+      port: validateSshPort(runtimeSshOverride.port),
+    };
+  }
+  const rawHost = process.env.SSH_HOST?.trim() || '';
+  const validHost = validateSshHost(rawHost);
+  if (!validHost) return null;
+  return {
+    host: validHost,
+    port: validateSshPort(process.env.SSH_PORT),
+    username: process.env.SSH_USER?.trim() || '',
+    password: process.env.SSH_PASSWORD || '',
+    privateKey: process.env.SSH_PRIVATE_KEY || '',
+    passphrase: process.env.SSH_PASSPHRASE || '',
+    hostFingerprint: process.env.SSH_HOST_FINGERPRINT?.trim() || '',
+  };
+}
 
 function expandHome(inputPath: string): string {
   if (!inputPath) return '';
@@ -630,7 +673,25 @@ async function startServer() {
 
   app.get('/api/cleanup/config-status', async (_req: Request, res: Response) => {
     const rutorrentCfg = getRutorrentConfig();
+    const fsMode = getFsMode();
+    const sshCfg = getSshConfig();
     const paths = getPathsConfig();
+
+    if (fsMode === 'ssh') {
+      res.json({
+        authMode: getAuthMode(),
+        fsMode,
+        sshConfigured: Boolean(sshCfg && sshCfg.username && (sshCfg.password || sshCfg.privateKey)),
+        rutorrentConfigured: Boolean(rutorrentCfg),
+        directories: {
+          downloads: { exists: false },
+          tv: { exists: false },
+          movies: { exists: false },
+        },
+      });
+      return;
+    }
+
     const [downloadsOk, tvOk, moviesOk] = await Promise.all([
       dirExists(paths.downloadsDir),
       dirExists(paths.tvDir),
@@ -639,6 +700,8 @@ async function startServer() {
 
     res.json({
       authMode: getAuthMode(),
+      fsMode,
+      sshConfigured: Boolean(sshCfg && sshCfg.username && (sshCfg.password || sshCfg.privateKey)),
       rutorrentConfigured: Boolean(rutorrentCfg),
       directories: {
         downloads: { exists: downloadsOk },
@@ -735,21 +798,34 @@ async function startServer() {
 
   app.get('/api/cleanup/settings', requireAuth, (_req: Request, res: Response) => {
     const rtCfg = getRutorrentConfig();
+    const sshCfg = getSshConfig();
     const rawPaths = getRawPathStrings();
-    const isRuntime = Boolean(runtimeRutorrentOverride || runtimePathsOverride);
+    const isRuntime = Boolean(
+      runtimeRutorrentOverride || runtimePathsOverride || runtimeFsModeOverride || runtimeSshOverride
+    );
     res.json({
+      fsMode: getFsMode(),
       rutorrentUrl: runtimeRutorrentOverride?.url ?? (process.env.RUTORRENT_URL?.trim() || ''),
       rutorrentUser: runtimeRutorrentOverride?.user ?? (process.env.RUTORRENT_USER?.trim() || ''),
       hasPassword: Boolean(rtCfg?.pass),
       downloadsDir: rawPaths.downloadsDir,
       tvDir: rawPaths.tvDir,
       moviesDir: rawPaths.moviesDir,
+      sshHost: runtimeSshOverride?.host ?? (process.env.SSH_HOST?.trim() || ''),
+      sshPort: runtimeSshOverride?.port ?? validateSshPort(process.env.SSH_PORT),
+      sshUser: runtimeSshOverride?.username ?? (process.env.SSH_USER?.trim() || ''),
+      hasSshPassword: Boolean(sshCfg?.password),
+      hasSshPrivateKey: Boolean(sshCfg?.privateKey),
+      hasSshPassphrase: Boolean(sshCfg?.passphrase),
+      sshHostFingerprint:
+        runtimeSshOverride?.hostFingerprint ?? (process.env.SSH_HOST_FINGERPRINT?.trim() || ''),
       source: isRuntime ? 'runtime' : 'env',
     });
   });
 
   app.post('/api/cleanup/settings', requireAuth, (req: Request, res: Response) => {
     try {
+      const fsMode: FsMode = req.body?.fsMode === 'ssh' ? 'ssh' : 'local';
       const urlInput = typeof req.body?.rutorrentUrl === 'string' ? req.body.rutorrentUrl.trim() : '';
       const userInput = typeof req.body?.rutorrentUser === 'string' ? req.body.rutorrentUser.trim() : '';
       const passInput = typeof req.body?.rutorrentPass === 'string' ? req.body.rutorrentPass : '';
@@ -765,11 +841,51 @@ async function startServer() {
         }
       }
 
+      const sshHostRaw = typeof req.body?.sshHost === 'string' ? req.body.sshHost.trim() : '';
+      const sshPort = validateSshPort(req.body?.sshPort);
+      const sshUser = typeof req.body?.sshUser === 'string' ? req.body.sshUser.trim() : '';
+      const sshPasswordInput = typeof req.body?.sshPassword === 'string' ? req.body.sshPassword : '';
+      const sshPrivateKeyInput = typeof req.body?.sshPrivateKey === 'string' ? req.body.sshPrivateKey : '';
+      const sshPassphraseInput = typeof req.body?.sshPassphrase === 'string' ? req.body.sshPassphrase : '';
+      const sshHostFingerprint =
+        typeof req.body?.sshHostFingerprint === 'string' ? req.body.sshHostFingerprint.trim() : '';
+
+      const keepExistingSshPassword = req.body?.keepExistingSshPassword === true;
+      const keepExistingSshKey = req.body?.keepExistingSshKey === true;
+      const keepExistingSshPassphrase = req.body?.keepExistingSshPassphrase === true;
+
+      if (sshHostRaw && !validateSshHost(sshHostRaw)) {
+        res.status(400).json({
+          error: 'Enter a valid SSH hostname or IP address (cloud metadata hosts are blocked).',
+        });
+        return;
+      }
+
       const existingRt = getRutorrentConfig();
       const nextPass = passInput || (keepExistingPassword ? existingRt?.pass || '' : '');
 
+      const existingSsh = getSshConfig();
+      const nextSshPassword =
+        sshPasswordInput || (keepExistingSshPassword ? existingSsh?.password || '' : '');
+      const nextSshKey =
+        sshPrivateKeyInput || (keepExistingSshKey ? existingSsh?.privateKey || '' : '');
+      const nextSshPassphrase =
+        sshPassphraseInput || (keepExistingSshPassphrase ? existingSsh?.passphrase || '' : '');
+
+      runtimeFsModeOverride = fsMode;
       runtimeRutorrentOverride = urlInput
         ? { url: urlInput, user: userInput, pass: nextPass }
+        : null;
+      runtimeSshOverride = sshHostRaw
+        ? {
+            host: sshHostRaw,
+            port: sshPort,
+            username: sshUser,
+            password: nextSshPassword,
+            privateKey: nextSshKey,
+            passphrase: nextSshPassphrase,
+            hostFingerprint: sshHostFingerprint,
+          }
         : null;
 
       const downloadsDir = validateSafePathInput(req.body?.downloadsDir, '~/downloads');
@@ -779,12 +895,20 @@ async function startServer() {
 
       res.json({
         ok: true,
+        fsMode,
         rutorrentUrl: runtimeRutorrentOverride?.url ?? '',
         rutorrentUser: runtimeRutorrentOverride?.user ?? '',
         hasPassword: Boolean(runtimeRutorrentOverride?.pass),
         downloadsDir,
         tvDir,
         moviesDir,
+        sshHost: runtimeSshOverride?.host ?? '',
+        sshPort: runtimeSshOverride?.port ?? 22,
+        sshUser: runtimeSshOverride?.username ?? '',
+        hasSshPassword: Boolean(runtimeSshOverride?.password),
+        hasSshPrivateKey: Boolean(runtimeSshOverride?.privateKey),
+        hasSshPassphrase: Boolean(runtimeSshOverride?.passphrase),
+        sshHostFingerprint: runtimeSshOverride?.hostFingerprint ?? '',
         source: 'runtime',
       });
     } catch (err) {
@@ -795,6 +919,7 @@ async function startServer() {
 
   app.post('/api/cleanup/test', requireAuth, async (req: Request, res: Response) => {
     try {
+      const fsMode: FsMode = req.body?.fsMode === 'ssh' ? 'ssh' : 'local';
       const urlInput = typeof req.body?.rutorrentUrl === 'string' ? req.body.rutorrentUrl.trim() : '';
       const userInput = typeof req.body?.rutorrentUser === 'string' ? req.body.rutorrentUser.trim() : '';
       const passInput = typeof req.body?.rutorrentPass === 'string' ? req.body.rutorrentPass : '';
@@ -803,12 +928,6 @@ async function startServer() {
       const downloadsDir = validateSafePathInput(req.body?.downloadsDir, '~/downloads');
       const tvDir = validateSafePathInput(req.body?.tvDir, '~/TV');
       const moviesDir = validateSafePathInput(req.body?.moviesDir, '~/Movies');
-
-      const [downloads, tv, movies] = await Promise.all([
-        inspectDirectory(downloadsDir),
-        inspectDirectory(tvDir),
-        inspectDirectory(moviesDir),
-      ]);
 
       let rutorrentResult: { ok: boolean; torrentCount?: number; error?: string };
       if (!urlInput) {
@@ -839,7 +958,77 @@ async function startServer() {
         }
       }
 
+      if (fsMode === 'ssh') {
+        const sshHostRaw = typeof req.body?.sshHost === 'string' ? req.body.sshHost.trim() : '';
+        const sshPort = validateSshPort(req.body?.sshPort);
+        const sshUser = typeof req.body?.sshUser === 'string' ? req.body.sshUser.trim() : '';
+        const sshPasswordInput = typeof req.body?.sshPassword === 'string' ? req.body.sshPassword : '';
+        const sshPrivateKeyInput = typeof req.body?.sshPrivateKey === 'string' ? req.body.sshPrivateKey : '';
+        const sshPassphraseInput = typeof req.body?.sshPassphrase === 'string' ? req.body.sshPassphrase : '';
+        const sshHostFingerprint =
+          typeof req.body?.sshHostFingerprint === 'string' ? req.body.sshHostFingerprint.trim() : '';
+
+        const existingSsh = getSshConfig();
+        const sshCfg: SshConnectionConfig = {
+          host: sshHostRaw,
+          port: sshPort,
+          username: sshUser,
+          password:
+            sshPasswordInput || (req.body?.keepExistingSshPassword === true ? existingSsh?.password || '' : ''),
+          privateKey:
+            sshPrivateKeyInput || (req.body?.keepExistingSshKey === true ? existingSsh?.privateKey || '' : ''),
+          passphrase:
+            sshPassphraseInput || (req.body?.keepExistingSshPassphrase === true ? existingSsh?.passphrase || '' : ''),
+          hostFingerprint: sshHostFingerprint,
+        };
+
+        try {
+          const sshRes = await testSshConnectionAndDirs(sshCfg, {
+            downloads: downloadsDir,
+            tv: tvDir,
+            movies: moviesDir,
+          });
+          res.json({
+            fsMode: 'ssh',
+            rutorrent: rutorrentResult,
+            ssh: {
+              ok: true,
+              hostFingerprint: sshRes.hostFingerprint,
+            },
+            directories: sshRes.directories,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'SSH connection test failed.';
+          const failDir = (p: string) => ({
+            path: p,
+            resolvedPath: p,
+            exists: false,
+            readable: false,
+            writable: false,
+            error: 'SSH connection failed.',
+          });
+          res.json({
+            fsMode: 'ssh',
+            rutorrent: rutorrentResult,
+            ssh: { ok: false, error: msg },
+            directories: {
+              downloads: failDir(downloadsDir),
+              tv: failDir(tvDir),
+              movies: failDir(moviesDir),
+            },
+          });
+        }
+        return;
+      }
+
+      const [downloads, tv, movies] = await Promise.all([
+        inspectDirectory(downloadsDir),
+        inspectDirectory(tvDir),
+        inspectDirectory(moviesDir),
+      ]);
+
       res.json({
+        fsMode: 'local',
         rutorrent: rutorrentResult,
         directories: { downloads, tv, movies },
       });
@@ -854,7 +1043,44 @@ async function startServer() {
       const cfg = getRutorrentConfig();
       if (!cfg) {
         res.status(400).json({
-          error: 'RUTORRENT_URL is not configured. Set it in your server environment (.env) to scan torrents.',
+          error: 'RUTORRENT_URL is not configured. Open Setup & Test to configure it.',
+        });
+        return;
+      }
+
+      const fsMode = getFsMode();
+      if (fsMode === 'ssh') {
+        const sshCfg = getSshConfig();
+        if (!sshCfg || !sshCfg.username || (!sshCfg.password && !sshCfg.privateKey)) {
+          res.status(400).json({
+            error: 'SSH mode is enabled, but SSH credentials are incomplete. Open Setup & Test.',
+          });
+          return;
+        }
+
+        const rawPaths = getRawPathStrings();
+        const rawTorrents = await fetchRutorrentTorrents();
+        const torrentInputs = await Promise.all(
+          rawTorrents.map(async t => ({
+            hash: t.hash,
+            name: t.name,
+            label: t.label,
+            complete: t.complete,
+            isMultiFile: t.isMultiFile,
+            sizeBytes: t.sizeBytes,
+            ratio: t.ratio,
+            basePath: t.basePath,
+            directory: t.directory,
+            files: await fetchTorrentFiles(t.hash),
+          }))
+        );
+
+        const sshScan = await scanTorrentsViaSsh(sshCfg, rawPaths, torrentInputs);
+        res.json({
+          scannedAt: new Date().toISOString(),
+          fsMode: 'ssh',
+          diskAvailable: sshScan.diskAvailable,
+          torrents: sshScan.torrents,
         });
         return;
       }
@@ -876,6 +1102,7 @@ async function startServer() {
 
       res.json({
         scannedAt: new Date().toISOString(),
+        fsMode: 'local',
         diskAvailable: Boolean(downloadsRealRoot),
         torrents,
       });
@@ -905,21 +1132,88 @@ async function startServer() {
         return;
       }
 
-      const paths = getPathsConfig();
-      const [downloadsRealRoot, tvRealRoot, moviesRealRoot, inodeMap, rawTorrents] =
-        await Promise.all([
-          tryRealpath(paths.downloadsDir),
-          tryRealpath(paths.tvDir),
-          tryRealpath(paths.moviesDir),
-          indexMediaInodes([
-            { kind: 'tv', dir: paths.tvDir },
-            { kind: 'movies', dir: paths.moviesDir },
-          ]),
-          fetchRutorrentTorrents(),
-        ]);
-
+      const fsMode = getFsMode();
+      const rawTorrents = await fetchRutorrentTorrents();
       const torrentByHash = new Map(rawTorrents.map(t => [t.hash, t]));
       const results = [];
+
+      if (fsMode === 'ssh') {
+        const sshCfg = getSshConfig();
+        if (!sshCfg || !sshCfg.username || (!sshCfg.password && !sshCfg.privateKey)) {
+          res.status(400).json({
+            error: 'SSH mode is enabled, but SSH credentials are incomplete.',
+          });
+          return;
+        }
+        const rawPaths = getRawPathStrings();
+
+        for (const item of items) {
+          const hash = typeof item?.hash === 'string' ? item.hash.toLowerCase() : '';
+          const deleteDownloads = item?.deleteDownloads !== false;
+          const deleteHardlinks = item?.deleteHardlinks !== false;
+
+          if (!/^[a-f0-9]{40}$/.test(hash)) {
+            results.push({ hash, ok: false, error: 'Invalid torrent hash.' });
+            continue;
+          }
+
+          const torrent = torrentByHash.get(hash);
+          if (!torrent) {
+            results.push({ hash, ok: false, error: 'Torrent not found in ruTorrent.' });
+            continue;
+          }
+
+          try {
+            const torrentFiles = await fetchTorrentFiles(hash);
+            await callRutorrent('d.erase', [hash]);
+
+            const sshRemoved = await removeTorrentFilesViaSsh(
+              sshCfg,
+              rawPaths,
+              {
+                hash: torrent.hash,
+                name: torrent.name,
+                label: torrent.label,
+                complete: torrent.complete,
+                isMultiFile: torrent.isMultiFile,
+                sizeBytes: torrent.sizeBytes,
+                ratio: torrent.ratio,
+                basePath: torrent.basePath,
+                directory: torrent.directory,
+                files: torrentFiles,
+              },
+              deleteDownloads,
+              deleteHardlinks
+            );
+
+            results.push({
+              hash,
+              name: torrent.name,
+              ok: true,
+              torrentRemoved: true,
+              deletedDownloadFiles: sshRemoved.deletedDownloadFiles,
+              deletedHardlinkFiles: sshRemoved.deletedHardlinkFiles,
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : 'Remote removal failed.';
+            results.push({ hash, name: torrent.name, ok: false, error: message });
+          }
+        }
+
+        res.json({ results });
+        return;
+      }
+
+      const paths = getPathsConfig();
+      const [downloadsRealRoot, tvRealRoot, moviesRealRoot, inodeMap] = await Promise.all([
+        tryRealpath(paths.downloadsDir),
+        tryRealpath(paths.tvDir),
+        tryRealpath(paths.moviesDir),
+        indexMediaInodes([
+          { kind: 'tv', dir: paths.tvDir },
+          { kind: 'movies', dir: paths.moviesDir },
+        ]),
+      ]);
 
       for (const item of items) {
         const hash = typeof item?.hash === 'string' ? item.hash.toLowerCase() : '';
@@ -940,7 +1234,6 @@ async function startServer() {
         try {
           const details = await buildTorrentDiskDetails(torrent, downloadsRealRoot, inodeMap);
 
-          // Collect verified files to unlink before erasing torrent from ruTorrent
           const downloadFilesToDelete: string[] = [];
           const hardlinkFilesToDelete: Array<{ path: string; root: string }> = [];
 

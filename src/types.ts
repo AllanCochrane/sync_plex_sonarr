@@ -87,6 +87,8 @@ export interface PlexMovie {
 
 export interface CleanupConfigStatus {
   authMode: 'env' | 'claimed' | 'unconfigured';
+  fsMode: 'local' | 'ssh';
+  sshConfigured: boolean;
   rutorrentConfigured: boolean;
   directories: {
     downloads: { exists: boolean };
@@ -127,6 +129,7 @@ export interface ScannedTorrent {
 
 export interface CleanupScanResponse {
   scannedAt: string;
+  fsMode: 'local' | 'ssh';
   diskAvailable: boolean;
   torrents: ScannedTorrent[];
 }
@@ -142,12 +145,20 @@ export interface CleanupRemovalResult {
 }
 
 export interface CleanupSettings {
+  fsMode: 'local' | 'ssh';
   rutorrentUrl: string;
   rutorrentUser: string;
   hasPassword: boolean;
   downloadsDir: string;
   tvDir: string;
   moviesDir: string;
+  sshHost: string;
+  sshPort: number;
+  sshUser: string;
+  hasSshPassword: boolean;
+  hasSshPrivateKey: boolean;
+  hasSshPassphrase: boolean;
+  sshHostFingerprint: string;
   source: 'runtime' | 'env';
 }
 
@@ -161,9 +172,15 @@ export interface DirectoryTestResult {
 }
 
 export interface CleanupTestResponse {
+  fsMode: 'local' | 'ssh';
   rutorrent: {
     ok: boolean;
     torrentCount?: number;
+    error?: string;
+  };
+  ssh?: {
+    ok: boolean;
+    hostFingerprint?: string;
     error?: string;
   };
   directories: {

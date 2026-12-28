@@ -360,15 +360,33 @@ export function TorrentCleanup({ config }: Props) {
         {configStatus && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-white/10 text-xs">
             <StatusTile label="ruTorrent RPC" ok={configStatus.rutorrentConfigured} />
-            <StatusTile label="~/downloads" ok={configStatus.directories.downloads.exists} />
-            <StatusTile label="~/TV" ok={configStatus.directories.tv.exists} />
-            <StatusTile label="~/Movies" ok={configStatus.directories.movies.exists} />
+            {configStatus.fsMode === 'ssh' ? (
+              <>
+                <StatusTile label="Mode" ok={true} okText="Remote SSH" />
+                <StatusTile
+                  label="SSH Auth"
+                  ok={configStatus.sshConfigured}
+                  okText="Configured"
+                  failText="Incomplete"
+                />
+                <StatusTile label="Disk Check" ok={configStatus.sshConfigured} okText="Via SSH" failText="Pending" />
+              </>
+            ) : (
+              <>
+                <StatusTile label="~/downloads" ok={configStatus.directories.downloads.exists} />
+                <StatusTile label="~/TV" ok={configStatus.directories.tv.exists} />
+                <StatusTile label="~/Movies" ok={configStatus.directories.movies.exists} />
+              </>
+            )}
           </div>
         )}
 
         {configStatus &&
           !showSetup &&
-          (!configStatus.rutorrentConfigured || !configStatus.directories.downloads.exists) && (
+          (!configStatus.rutorrentConfigured ||
+            (configStatus.fsMode === 'ssh'
+              ? !configStatus.sshConfigured
+              : !configStatus.directories.downloads.exists)) && (
             <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-200 text-sm">
               <div className="flex items-start gap-3">
                 <FolderOpen className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
@@ -376,8 +394,8 @@ export function TorrentCleanup({ config }: Props) {
                   <p className="font-medium text-amber-300">Server setup required</p>
                   <p className="text-amber-200/80 text-xs leading-relaxed">
                     {authToken
-                      ? 'Open Setup & Test to enter and verify your ruTorrent RPC URL and disk directories.'
-                      : 'Unlock below to enter and test your ruTorrent RPC URL and disk directories.'}
+                      ? 'Open Setup & Test to configure ruTorrent and either local folders or Remote Host (SSH).'
+                      : 'Unlock below to configure ruTorrent and either local folders or Remote Host (SSH).'}
                   </p>
                 </div>
               </div>
@@ -739,12 +757,22 @@ export function TorrentCleanup({ config }: Props) {
   );
 }
 
-function StatusTile({ label, ok }: { label: string; ok: boolean }) {
+function StatusTile({
+  label,
+  ok,
+  okText = 'Connected',
+  failText = 'Missing',
+}: {
+  label: string;
+  ok: boolean;
+  okText?: string;
+  failText?: string;
+}) {
   return (
-    <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-black/20 border border-white/5">
+    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/20 border border-white/5">
       <span className="text-slate-300 truncate">{label}</span>
-      <span className={ok ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
-        {ok ? 'Connected' : 'Missing'}
+      <span className={ok ? 'text-emerald-400 font-medium shrink-0' : 'text-amber-400 font-medium shrink-0'}>
+        {ok ? okText : failText}
       </span>
     </div>
   );
