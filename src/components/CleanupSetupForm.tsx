@@ -450,13 +450,21 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
 
         {/* Disk Paths */}
         <div className="space-y-4 pt-4 border-t border-white/10">
-          <h3 className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
-            {fsMode === 'ssh' ? 'Remote Torrent Server Disk Paths' : 'Torrent Server Disk Paths'}
-          </h3>
+          <div>
+            <h3 className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
+              {fsMode === 'ssh'
+                ? 'Torrent Server Paths (not Plex server)'
+                : 'Torrent Server Paths'}
+            </h3>
+            <p className="text-xs text-slate-400 mt-1">
+              All three folders live on your torrent server. TV and Movies are hardlinked from
+              ruTorrent&apos;s download folder and rsynced <em>to</em> Plex.
+            </p>
+          </div>
 
           <div>
             <label htmlFor="downloadsDir" className="block text-sm font-medium text-slate-300 mb-1">
-              Downloads Directory
+              ruTorrent Download Area
             </label>
             <input
               id="downloadsDir"
@@ -466,12 +474,16 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
               onChange={e => setDownloadsDir(e.target.value)}
               className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Used to match hardlinks by inode and verify ruTorrent deleted the download after
+              &ldquo;Remove and delete data&rdquo;.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="tvDir" className="block text-sm font-medium text-slate-300 mb-1">
-                TV Hardlink Directory
+                Torrent Server TV Dir
               </label>
               <input
                 id="tvDir"
@@ -481,11 +493,14 @@ export function CleanupSetupForm({ authToken, onSaved, onCancel, onUnauthorized 
                 onChange={e => setTvDir(e.target.value)}
                 className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Show / season hardlinks rsynced to Plex.
+              </p>
             </div>
 
             <div>
               <label htmlFor="moviesDir" className="block text-sm font-medium text-slate-300 mb-1">
-                Movies Hardlink Directory
+                Torrent Server Movies Dir
               </label>
               <input
                 id="moviesDir"

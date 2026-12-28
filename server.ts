@@ -1137,6 +1137,17 @@ async function startServer() {
       const torrentByHash = new Map(rawTorrents.map(t => [t.hash, t]));
       const results = [];
 
+      const eraseFromRutorrent = async (hash: string, withDeleteData: boolean) => {
+        if (withDeleteData) {
+          // Matches ruTorrent's erasedata plugin ("Remove and delete data") when configured in .rtorrent.rc
+          await callRutorrent('d.custom5.set', [hash, '1']).catch(() => {});
+        }
+        await callRutorrent('d.erase', [hash]);
+        if (withDeleteData) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
+      };
+
       if (fsMode === 'ssh') {
         const sshCfg = getSshConfig();
         if (!sshCfg || !sshCfg.username || (!sshCfg.password && !sshCfg.privateKey)) {
@@ -1165,25 +1176,46 @@ async function startServer() {
 
           try {
             const torrentFiles = await fetchTorrentFiles(hash);
-            await callRutorrent('d.erase', [hash]);
+            const torrentInput = {
+              hash: torrent.hash,
+              name: torrent.name,
+              label: torrent.label,
+              complete: torrent.complete,
+              isMultiFile: torrent.isMultiFile,
+              sizeBytes: torrent.sizeBytes,
+              ratio: torrent.ratio,
+              basePath: torrent.basePath,
+              directory: torrent.directory,
+              files: torrentFiles,
+            };
 
+            // 1. Snapshot exact inode-matched hardlink & download paths BEFORE ruTorrent erases data
+            const preScan = await scanTorrentsViaSsh(sshCfg, rawPaths, [torrentInput]);
+            const preDetails = preScan.torrents[0];
+            const expectedDownloadPaths: string[] = [];
+            const expectedHardlinkTargets: Array<{ kind: 'tv' | 'movies'; path: string }> = [];
+            if (preDetails) {
+              for (const f of preDetails.files) {
+                if (f.downloadPath) expectedDownloadPaths.push(f.downloadPath);
+                if (deleteHardlinks) {
+                  for (const lnk of f.hardlinks) {
+                    expectedHardlinkTargets.push({ kind: lnk.kind, path: lnk.path });
+                  }
+                }
+              }
+            }
+
+            // 2. Remove torrent from ruTorrent using "remove and delete data"
+            await eraseFromRutorrent(hash, deleteDownloads);
+
+            // 3. Remove hardlinks in ~/TV & ~/Movies (and any leftover downloads), then verify both are gone over SSH
             const sshRemoved = await removeTorrentFilesViaSsh(
               sshCfg,
               rawPaths,
-              {
-                hash: torrent.hash,
-                name: torrent.name,
-                label: torrent.label,
-                complete: torrent.complete,
-                isMultiFile: torrent.isMultiFile,
-                sizeBytes: torrent.sizeBytes,
-                ratio: torrent.ratio,
-                basePath: torrent.basePath,
-                directory: torrent.directory,
-                files: torrentFiles,
-              },
+              torrentInput,
               deleteDownloads,
-              deleteHardlinks
+              deleteHardlinks,
+              { expectedDownloadPaths, expectedHardlinkTargets }
             );
 
             results.push({
@@ -1192,7 +1224,11 @@ async function startServer() {
               ok: true,
               torrentRemoved: true,
               deletedDownloadFiles: sshRemoved.deletedDownloadFiles,
+              remainingDownloadFiles: sshRemoved.remainingDownloadFiles,
+              verifiedDownloadsGone: sshRemoved.verifiedDownloadsGone,
               deletedHardlinkFiles: sshRemoved.deletedHardlinkFiles,
+              remainingHardlinkFiles: sshRemoved.remainingHardlinkFiles,
+              verifiedHardlinksGone: sshRemoved.verifiedHardlinksGone,
             });
           } catch (err) {
             const message = err instanceof Error ? err.message : 'Remote removal failed.';
@@ -1234,13 +1270,13 @@ async function startServer() {
         try {
           const details = await buildTorrentDiskDetails(torrent, downloadsRealRoot, inodeMap);
 
-          const downloadFilesToDelete: string[] = [];
+          const downloadPathsSnapshot: string[] = [];
           const hardlinkFilesToDelete: Array<{ path: string; root: string }> = [];
 
           for (const file of details.files) {
-            if (deleteDownloads && file.downloadPath && downloadsRealRoot) {
+            if (file.downloadPath && downloadsRealRoot) {
               if (isStrictlyInside(file.downloadPath, downloadsRealRoot)) {
-                downloadFilesToDelete.push(file.downloadPath);
+                downloadPathsSnapshot.push(file.downloadPath);
               }
             }
             if (deleteHardlinks) {
@@ -1253,24 +1289,35 @@ async function startServer() {
             }
           }
 
-          // 1. Remove torrent entry from ruTorrent
-          await callRutorrent('d.erase', [hash]);
+          // 1. Remove torrent entry from ruTorrent (with erasedata flag when requested)
+          await eraseFromRutorrent(hash, deleteDownloads);
 
-          // 2. Remove physical download files strictly inside downloadsDir
+          // 2. Verify/remove physical download files strictly inside downloadsDir
           let deletedDownloadFiles = 0;
+          let remainingDownloadFiles = 0;
           if (downloadsRealRoot) {
-            for (const filePath of new Set(downloadFilesToDelete)) {
+            for (const filePath of new Set(downloadPathsSnapshot)) {
               const realTarget = await tryRealpath(filePath);
               if (realTarget && isStrictlyInside(realTarget, downloadsRealRoot)) {
-                await fs.unlink(realTarget);
-                deletedDownloadFiles += 1;
-                await pruneEmptyParents(path.dirname(realTarget), downloadsRealRoot);
+                if (deleteDownloads) {
+                  await fs.unlink(realTarget);
+                  const stillThere = await tryRealpath(realTarget);
+                  if (stillThere) {
+                    remainingDownloadFiles += 1;
+                  } else {
+                    deletedDownloadFiles += 1;
+                    await pruneEmptyParents(path.dirname(realTarget), downloadsRealRoot);
+                  }
+                } else {
+                  remainingDownloadFiles += 1;
+                }
               }
             }
           }
 
-          // 3. Remove matching inode hardlinks strictly inside TV / Movies dirs
+          // 3. Remove matching inode hardlinks strictly inside TV / Movies dirs and verify gone
           let deletedHardlinkFiles = 0;
+          let remainingHardlinkFiles = 0;
           const seenLinks = new Set<string>();
           for (const link of hardlinkFilesToDelete) {
             if (seenLinks.has(link.path)) continue;
@@ -1278,8 +1325,13 @@ async function startServer() {
             const realTarget = await tryRealpath(link.path);
             if (realTarget && isStrictlyInside(realTarget, link.root)) {
               await fs.unlink(realTarget);
-              deletedHardlinkFiles += 1;
-              await pruneEmptyParents(path.dirname(realTarget), link.root);
+              const stillThere = await tryRealpath(realTarget);
+              if (stillThere) {
+                remainingHardlinkFiles += 1;
+              } else {
+                deletedHardlinkFiles += 1;
+                await pruneEmptyParents(path.dirname(realTarget), link.root);
+              }
             }
           }
 
@@ -1289,7 +1341,11 @@ async function startServer() {
             ok: true,
             torrentRemoved: true,
             deletedDownloadFiles,
+            remainingDownloadFiles,
+            verifiedDownloadsGone: remainingDownloadFiles === 0,
             deletedHardlinkFiles,
+            remainingHardlinkFiles,
+            verifiedHardlinksGone: remainingHardlinkFiles === 0,
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Removal failed.';

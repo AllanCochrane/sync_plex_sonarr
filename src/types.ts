@@ -141,7 +141,11 @@ export interface CleanupRemovalResult {
   error?: string;
   torrentRemoved?: boolean;
   deletedDownloadFiles?: number;
+  remainingDownloadFiles?: number;
+  verifiedDownloadsGone?: boolean;
   deletedHardlinkFiles?: number;
+  remainingHardlinkFiles?: number;
+  verifiedHardlinksGone?: boolean;
 }
 
 export interface CleanupSettings {

@@ -254,10 +254,14 @@ const REMOTE_FS_SCRIPT = [
   '    details = build_torrent(t, dl_real, inode_map)',
   '    del_dl = bool(req.get("deleteDownloads", True))',
   '    del_links = bool(req.get("deleteHardlinks", True))',
-  '    dl_targets = []',
+  '    dl_targets = list(req.get("expectedDownloadPaths") or [])',
   '    link_targets = []',
+  '    for lnk in (req.get("expectedHardlinkTargets") or []):',
+  '        root = tv_real if lnk.get("kind") == "tv" else mv_real',
+  '        if root and lnk.get("path") and strictly_inside(lnk["path"], root):',
+  '            link_targets.append((lnk["path"], root))',
   '    for f in details["files"]:',
-  '        if del_dl and dl_real and f["downloadPath"] and strictly_inside(f["downloadPath"], dl_real):',
+  '        if dl_real and f["downloadPath"] and strictly_inside(f["downloadPath"], dl_real):',
   '            dl_targets.append(f["downloadPath"])',
   '        if del_links:',
   '            for lnk in f["hardlinks"]:',
@@ -265,6 +269,7 @@ const REMOTE_FS_SCRIPT = [
   '                if root and strictly_inside(lnk["path"], root):',
   '                    link_targets.append((lnk["path"], root))',
   '    dl_deleted = 0',
+  '    dl_remaining = 0',
   '    seen_dl = set()',
   '    if dl_real:',
   '        for p in dl_targets:',
@@ -273,10 +278,17 @@ const REMOTE_FS_SCRIPT = [
   '            seen_dl.add(p)',
   '            rp = real_or_none(p)',
   '            if rp and strictly_inside(rp, dl_real) and not os.path.islink(rp) and os.path.isfile(rp):',
-  '                os.unlink(rp)',
-  '                dl_deleted += 1',
-  '                prune_empty(os.path.dirname(rp), dl_real)',
+  '                if del_dl:',
+  '                    os.unlink(rp)',
+  '                    if os.path.exists(rp):',
+  '                        dl_remaining += 1',
+  '                    else:',
+  '                        dl_deleted += 1',
+  '                        prune_empty(os.path.dirname(rp), dl_real)',
+  '                else:',
+  '                    dl_remaining += 1',
   '    link_deleted = 0',
+  '    link_remaining = 0',
   '    seen_links = set()',
   '    for p, root in link_targets:',
   '        if p in seen_links:',
@@ -285,9 +297,12 @@ const REMOTE_FS_SCRIPT = [
   '        rp = real_or_none(p)',
   '        if rp and strictly_inside(rp, root) and not os.path.islink(rp) and os.path.isfile(rp):',
   '            os.unlink(rp)',
-  '            link_deleted += 1',
-  '            prune_empty(os.path.dirname(rp), root)',
-  '    print(json.dumps({"deletedDownloadFiles": dl_deleted, "deletedHardlinkFiles": link_deleted}))',
+  '            if os.path.exists(rp):',
+  '                link_remaining += 1',
+  '            else:',
+  '                link_deleted += 1',
+  '                prune_empty(os.path.dirname(rp), root)',
+  '    print(json.dumps({"deletedDownloadFiles": dl_deleted, "remainingDownloadFiles": dl_remaining, "deletedHardlinkFiles": link_deleted, "remainingHardlinkFiles": link_remaining, "verifiedDownloadsGone": dl_remaining == 0, "verifiedHardlinksGone": link_remaining == 0}))',
   'else:',
   '    print(json.dumps({"error": "Invalid mode"}))',
   '    sys.exit(1)',
@@ -478,11 +493,26 @@ export async function removeTorrentFilesViaSsh(
   dirs: { downloadsDir: string; tvDir: string; moviesDir: string },
   torrent: RemoteTorrentInput,
   deleteDownloads: boolean,
-  deleteHardlinks: boolean
-): Promise<{ deletedDownloadFiles: number; deletedHardlinkFiles: number }> {
+  deleteHardlinks: boolean,
+  snapshot?: {
+    expectedDownloadPaths: string[];
+    expectedHardlinkTargets: Array<{ kind: 'tv' | 'movies'; path: string }>;
+  }
+): Promise<{
+  deletedDownloadFiles: number;
+  remainingDownloadFiles: number;
+  deletedHardlinkFiles: number;
+  remainingHardlinkFiles: number;
+  verifiedDownloadsGone: boolean;
+  verifiedHardlinksGone: boolean;
+}> {
   const { data } = await runRemotePython<{
     deletedDownloadFiles: number;
+    remainingDownloadFiles: number;
     deletedHardlinkFiles: number;
+    remainingHardlinkFiles: number;
+    verifiedDownloadsGone: boolean;
+    verifiedHardlinksGone: boolean;
   }>(cfg, {
     mode: 'remove',
     downloadsDir: dirs.downloadsDir,
@@ -491,6 +521,8 @@ export async function removeTorrentFilesViaSsh(
     torrent,
     deleteDownloads,
     deleteHardlinks,
+    expectedDownloadPaths: snapshot?.expectedDownloadPaths ?? [],
+    expectedHardlinkTargets: snapshot?.expectedHardlinkTargets ?? [],
   });
   return data;
 }

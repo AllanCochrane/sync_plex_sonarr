@@ -242,10 +242,12 @@ export function TorrentCleanup({ config }: Props) {
       setConfirmingRemove(false);
 
       const okCount = removedSet.size;
-      const dlFiles = results.reduce((sum, r) => sum + (r.deletedDownloadFiles || 0), 0);
+      const verifiedCount = results.filter(
+        r => r.ok && r.verifiedDownloadsGone !== false && r.verifiedHardlinksGone !== false
+      ).length;
       const linkFiles = results.reduce((sum, r) => sum + (r.deletedHardlinkFiles || 0), 0);
       setFeedback(
-        `Removed ${okCount} ${okCount === 1 ? 'torrent' : 'torrents'} from ruTorrent, deleted ${dlFiles} download ${dlFiles === 1 ? 'file' : 'files'} and ${linkFiles} hardlinked ${linkFiles === 1 ? 'copy' : 'copies'}.`
+        `Removed ${okCount} ${okCount === 1 ? 'torrent' : 'torrents'} from ruTorrent (verified gone on disk: ${verifiedCount}/${okCount}; ${linkFiles} hardlinked ${linkFiles === 1 ? 'copy' : 'copies'} removed from ~/TV & ~/Movies).`
       );
     } catch (err: any) {
       setError(err.message || 'Cleanup failed.');
@@ -490,16 +492,40 @@ export function TorrentCleanup({ config }: Props) {
         </div>
       )}
 
-      {removalResults.some(r => !r.ok) && (
-        <div className="bg-red-500/10 border border-red-500/20 rounded-2xl p-4 space-y-1 text-xs text-red-300">
-          <p className="font-medium text-red-400">Some items could not be removed:</p>
-          {removalResults
-            .filter(r => !r.ok)
-            .map(r => (
-              <p key={r.hash}>
-                {r.name || r.hash}: {r.error}
-              </p>
-            ))}
+      {removalResults.length > 0 && (
+        <div className="backdrop-blur-md bg-white/5 border border-white/10 rounded-2xl p-4 space-y-2 text-xs">
+          <p className="font-medium text-slate-200">Post-removal Verification</p>
+          {removalResults.map(r => {
+            if (!r.ok) {
+              return (
+                <p key={r.hash} className="text-red-300">
+                  <span className="font-medium text-red-400">{r.name || r.hash}:</span> {r.error}
+                </p>
+              );
+            }
+            const dlGone = r.verifiedDownloadsGone !== false;
+            const linksGone = r.verifiedHardlinksGone !== false;
+            return (
+              <div
+                key={r.hash}
+                className="flex flex-wrap items-center justify-between gap-2 bg-black/20 px-3 py-2 rounded-xl"
+              >
+                <span className="text-slate-200 truncate">{r.name || r.hash}</span>
+                <span className="flex flex-wrap items-center gap-3 shrink-0">
+                  <span className={dlGone ? 'text-emerald-400' : 'text-amber-400'}>
+                    {dlGone
+                      ? 'Downloads: verified gone'
+                      : `Downloads: ${r.remainingDownloadFiles} still present`}
+                  </span>
+                  <span className={linksGone ? 'text-emerald-400' : 'text-amber-400'}>
+                    {linksGone
+                      ? `TV/Movies: verified gone (${r.deletedHardlinkFiles ?? 0} removed)`
+                      : `TV/Movies: ${r.remainingHardlinkFiles} still present`}
+                  </span>
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -598,7 +624,8 @@ export function TorrentCleanup({ config }: Props) {
                     onChange={e => setDeleteDownloads(e.target.checked)}
                     className="accent-indigo-500"
                   />
-                  Delete files in <code className="text-slate-200">~/downloads</code>
+                  Use ruTorrent &ldquo;remove &amp; delete data&rdquo; (and clean up leftovers in{' '}
+                  <code className="text-slate-200">~/downloads</code>)
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
@@ -607,7 +634,8 @@ export function TorrentCleanup({ config }: Props) {
                     onChange={e => setDeleteHardlinks(e.target.checked)}
                     className="accent-indigo-500"
                   />
-                  Delete matching hardlinks in <code className="text-slate-200">~/TV</code> &amp;{' '}
+                  Remove &amp; verify hardlinks gone in torrent server{' '}
+                  <code className="text-slate-200">~/TV</code> &amp;{' '}
                   <code className="text-slate-200">~/Movies</code>
                 </label>
               </div>
@@ -618,11 +646,11 @@ export function TorrentCleanup({ config }: Props) {
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-red-400" />
                   <p>
-                    Permanently erase <strong>{selectedHashes.size}</strong>{' '}
+                    Remove <strong>{selectedHashes.size}</strong>{' '}
                     {selectedHashes.size === 1 ? 'torrent' : 'torrents'} from ruTorrent
-                    {deleteDownloads ? ', delete source files in ~/downloads' : ''}
-                    {deleteHardlinks ? ', and delete inode-matched hardlinks in ~/TV & ~/Movies' : ''}
-                    ? This cannot be undone.
+                    {deleteDownloads ? ' (with delete data)' : ''}
+                    {deleteHardlinks ? ', remove matching hardlinks in torrent server ~/TV & ~/Movies' : ''}
+                    , and verify the files are deleted on disk? This cannot be undone.
                   </p>
                 </div>
                 <div className="flex gap-2 shrink-0">
