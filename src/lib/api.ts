@@ -50,43 +50,78 @@ export async function getPlexMovieLibraries(config: Config): Promise<PlexLibrary
     }));
 }
 
+function extractPlexFilePaths(metadata: any): string[] {
+  const paths: string[] = [];
+  const mediaList = Array.isArray(metadata?.Media) ? metadata.Media : [];
+  for (const media of mediaList) {
+    const parts = Array.isArray(media?.Part) ? media.Part : [];
+    for (const part of parts) {
+      if (typeof part?.file === 'string' && part.file.trim()) {
+        paths.push(part.file.trim());
+      }
+    }
+  }
+  return paths;
+}
+
+async function fetchAllPlexMetadata(
+  config: Config,
+  libraryKey: string,
+  plexType: 1 | 4,
+  errorLabel: string
+): Promise<any[]> {
+  const baseUrl = `${cleanUrl(config.plexUrl)}/library/sections/${libraryKey}/all`;
+  const pageSize = 1000;
+  const maxPages = 50;
+  const items: any[] = [];
+  let start = 0;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const url = `${baseUrl}?type=${plexType}&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`;
+    const res = await fetch(url, {
+      headers: {
+        'X-Plex-Token': config.plexToken,
+        'Accept': 'application/json',
+      },
+    });
+    if (!res.ok) throw new Error(`Failed to fetch Plex ${errorLabel} for library ${libraryKey}`);
+    const data = await res.json();
+    const container = data?.MediaContainer;
+    const batch = Array.isArray(container?.Metadata) ? container.Metadata : [];
+    items.push(...batch);
+
+    const totalSize = Number(container?.totalSize);
+    if (batch.length === 0 || !Number.isFinite(totalSize) || items.length >= totalSize) {
+      break;
+    }
+    start += batch.length;
+  }
+
+  return items;
+}
+
 export async function getPlexMovies(config: Config, libraryKey: string): Promise<PlexMovie[]> {
-  const url = `${cleanUrl(config.plexUrl)}/library/sections/${libraryKey}/all?type=1`;
-  const res = await fetch(url, {
-    headers: {
-      'X-Plex-Token': config.plexToken,
-      'Accept': 'application/json',
-    },
+  const metadata = await fetchAllPlexMetadata(config, libraryKey, 1, 'movies');
+  return metadata.map((d: any) => {
+    const yearNum = Number(d.year);
+    return {
+      ratingKey: String(d.ratingKey ?? ''),
+      title: String(d.title ?? ''),
+      originalTitle: typeof d.originalTitle === 'string' && d.originalTitle ? d.originalTitle : undefined,
+      year: Number.isFinite(yearNum) && yearNum > 0 ? yearNum : undefined,
+      filePaths: extractPlexFilePaths(d),
+    };
   });
-  if (!res.ok) throw new Error('Failed to fetch Plex movies for library ' + libraryKey);
-  const data = await res.json();
-  if (!data.MediaContainer.Metadata) return [];
-  return data.MediaContainer.Metadata.map((d: any) => ({
-    ratingKey: d.ratingKey,
-    title: d.title,
-    originalTitle: d.originalTitle || undefined,
-    year: typeof d.year === 'number' ? d.year : undefined,
-  }));
 }
 
 export async function getPlexEpisodes(config: Config, libraryKey: string): Promise<PlexEpisode[]> {
-  const url = `${cleanUrl(config.plexUrl)}/library/sections/${libraryKey}/all?type=4`;
-  const res = await fetch(url, {
-    headers: {
-      'X-Plex-Token': config.plexToken,
-      'Accept': 'application/json',
-    },
-  });
-  if (!res.ok) throw new Error('Failed to fetch Plex episodes for library ' + libraryKey);
-  const data = await res.json();
-  
-  if (!data.MediaContainer.Metadata) return [];
-  
-  return data.MediaContainer.Metadata.map((d: any) => ({
-    ratingKey: d.ratingKey,
-    grandparentTitle: d.grandparentTitle,
-    parentIndex: d.parentIndex,
-    index: d.index,
+  const metadata = await fetchAllPlexMetadata(config, libraryKey, 4, 'episodes');
+  return metadata.map((d: any) => ({
+    ratingKey: String(d.ratingKey ?? ''),
+    grandparentTitle: String(d.grandparentTitle ?? ''),
+    parentIndex: Number(d.parentIndex ?? 0),
+    index: Number(d.index ?? 0),
+    filePaths: extractPlexFilePaths(d),
   }));
 }
 

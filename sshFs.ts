@@ -372,9 +372,10 @@ async function runRemotePython<T>(
           return;
         }
 
-        let stdout = '';
-        let stderr = '';
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
         let stdoutBytes = 0;
+        let stderrBytes = 0;
 
         stream.on('data', (chunk: Buffer) => {
           stdoutBytes += chunk.length;
@@ -382,16 +383,19 @@ async function runRemotePython<T>(
             finish(new Error('Remote scan output exceeded safety limit.'));
             return;
           }
-          stdout += chunk.toString('utf8');
+          stdoutChunks.push(chunk);
         });
 
         stream.stderr.on('data', (chunk: Buffer) => {
-          if (stderr.length < 4096) {
-            stderr += chunk.toString('utf8');
+          if (stderrBytes < 4096) {
+            stderrChunks.push(chunk);
+            stderrBytes += chunk.length;
           }
         });
 
         stream.on('close', (code: number | null) => {
+          const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+          const stderr = Buffer.concat(stderrChunks).toString('utf8');
           if (code !== 0) {
             const detail = stderr.trim() || `Exit code ${code}`;
             if (/python3.*not found|command not found/i.test(detail)) {

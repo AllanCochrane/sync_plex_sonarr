@@ -16,6 +16,7 @@ export interface PlexEpisode {
   grandparentTitle: string; // Show title
   parentIndex: number; // Season
   index: number; // Episode
+  filePaths?: string[]; // Exact media file paths reported by Plex
 }
 
 export interface PlexShow {
@@ -84,6 +85,7 @@ export interface PlexMovie {
   title: string;
   originalTitle?: string;
   year?: number;
+  filePaths?: string[]; // Exact media file paths reported by Plex
 }
 
 export interface CleanupConfigStatus {

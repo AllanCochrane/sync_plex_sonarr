@@ -33,6 +33,7 @@ import {
   Lock,
   LogOut,
   RefreshCw,
+  Search,
   Settings,
   Square,
   Trash2,
@@ -63,6 +64,7 @@ export function TorrentCleanup({ config }: Props) {
   const [plexCounts, setPlexCounts] = useState<{ episodes: number; movies: number } | null>(null);
   const [plexWarning, setPlexWarning] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('ready');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedHashes, setSelectedHashes] = useState<Set<string>>(new Set());
   const [expandedHashes, setExpandedHashes] = useState<Set<string>>(new Set());
 
@@ -135,6 +137,7 @@ export function TorrentCleanup({ config }: Props) {
     setHasScanned(false);
     setPlexCounts(null);
     setPlexWarning('');
+    setSearchQuery('');
   };
 
   const runScan = async () => {
@@ -300,7 +303,19 @@ export function TorrentCleanup({ config }: Props) {
   const waitingItems = evaluations.filter(e => e.status === 'waiting');
   const downloadingItems = evaluations.filter(e => e.status === 'downloading');
 
-  const visibleItems = evaluations.filter(e => (filter === 'all' ? true : e.status === filter));
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const visibleItems = evaluations.filter(e => {
+    if (filter !== 'all' && e.status !== filter) return false;
+    if (!normalizedSearch) return true;
+    if (e.torrent.name.toLowerCase().includes(normalizedSearch)) return true;
+    if (e.matchedLabels.some(l => l.toLowerCase().includes(normalizedSearch))) return true;
+    if (e.unmatchedFiles.some(f => f.toLowerCase().includes(normalizedSearch))) return true;
+    return e.torrent.files.some(
+      f =>
+        f.relativePath.toLowerCase().includes(normalizedSearch) ||
+        f.hardlinks.some(hl => hl.relativePath.toLowerCase().includes(normalizedSearch))
+    );
+  });
   const selectedSizeBytes = evaluations
     .filter(e => selectedHashes.has(e.torrent.hash))
     .reduce((sum, e) => sum + e.torrent.sizeBytes, 0);
@@ -646,6 +661,17 @@ export function TorrentCleanup({ config }: Props) {
                 </button>
               </div>
 
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Filter by torrent name, filename, hardlink, or Plex title..."
+                  className="w-full pl-10 pr-4 py-2 bg-black/25 border border-white/10 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs"
+                />
+              </div>
+
               <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
@@ -765,6 +791,7 @@ export function TorrentCleanup({ config }: Props) {
                                 {item.matchedLabels.length > 3
                                   ? ` +${item.matchedLabels.length - 3} more`
                                   : ''}
+                                {item.matchedByFilePathCount > 0 ? ' · exact file match' : ''}
                               </p>
                             )}
                           </div>
